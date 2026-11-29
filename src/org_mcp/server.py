@@ -18,6 +18,39 @@ def get_org_dir() -> str:
     return org_dir
 
 
+def resolve_org_path(file_path: str, writable: bool = False) -> str:
+    """Resolve a tool-supplied path and confirm it stays inside the org directory.
+
+    Args:
+        file_path: Path relative to the org directory, as given by the caller
+        writable: The path will be created or modified, so it must be a .org file
+
+    Returns:
+        The resolved absolute path
+
+    Raises:
+        ValueError: If the path is absolute, contains "..", resolves (including
+            through symlinks) outside the org directory, or is not a .org file
+            when ``writable`` is set.
+    """
+    if not file_path or "\x00" in file_path:
+        raise ValueError("Invalid file path")
+
+    candidate = pathlib.PurePath(file_path)
+    if candidate.is_absolute() or file_path.startswith("~") or ".." in candidate.parts:
+        raise ValueError(f"Path must be relative to the org directory: {file_path}")
+
+    root = pathlib.Path(get_org_dir()).resolve()
+    full_path = (root / candidate).resolve()
+    if full_path == root or not full_path.is_relative_to(root):
+        raise ValueError(f"Path is outside the org directory: {file_path}")
+
+    if writable and full_path.suffix != ".org":
+        raise ValueError(f"Only .org files can be created or modified: {file_path}")
+
+    return str(full_path)
+
+
 @mcp.resource("org://files")
 def list_org_files() -> str:
     """List all org files in the configured directory."""
@@ -55,10 +88,8 @@ def read_org_file(file_path: str) -> str:
     Args:
         file_path: Relative path to the org file
     """
-    org_dir = get_org_dir()
-    full_path = os.path.join(org_dir, file_path)
-
     try:
+        full_path = resolve_org_path(file_path)
         with open(full_path, encoding="utf-8") as f:
             content = f.read()
         return content
@@ -227,10 +258,8 @@ def add_org_file(file_path: str, content: str = "") -> dict[str, str]:
     Returns:
         Status message
     """
-    org_dir = get_org_dir()
-    full_path = os.path.join(org_dir, file_path)
-
     try:
+        full_path = resolve_org_path(file_path, writable=True)
         # Make sure the directory exists
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
 
@@ -263,10 +292,8 @@ def add_heading(
     Returns:
         Status message
     """
-    org_dir = get_org_dir()
-    full_path = os.path.join(org_dir, file_path)
-
     try:
+        full_path = resolve_org_path(file_path, writable=True)
         # Check if file exists
         if not os.path.exists(full_path):
             return {"error": f"File {file_path} does not exist"}
@@ -314,10 +341,8 @@ def modify_heading(
     Returns:
         Status message
     """
-    org_dir = get_org_dir()
-    full_path = os.path.join(org_dir, file_path)
-
     try:
+        full_path = resolve_org_path(file_path, writable=True)
         # Check if file exists
         if not os.path.exists(full_path):
             return {"error": f"File {file_path} does not exist"}

@@ -407,3 +407,60 @@ Some description
                 dates = [item["date"] for item in result["scheduled"]]
                 assert "2025-05-01" in dates
                 assert "2025-05-15" in dates
+
+
+def test_file_tools_reject_paths_outside_org_dir():
+    """File tools must not read, create or modify anything outside ORG_DIR."""
+    with tempfile.TemporaryDirectory() as parent:
+        org_dir = os.path.join(parent, "org")
+        os.makedirs(org_dir)
+        outside = pathlib.Path(parent) / "secret.org"
+        outside.write_text("* Secret\nhidden")
+        # A symlink inside the org dir that points out of it
+        os.symlink(outside, os.path.join(org_dir, "link.org"))
+        os.symlink(parent, os.path.join(org_dir, "linkdir"))
+
+        escapes = [
+            str(outside),
+            "../secret.org",
+            "sub/../../secret.org",
+            "link.org",
+            "linkdir/secret.org",
+            "~/secret.org",
+            "",
+        ]
+
+        with mock.patch("org_mcp.server.get_org_dir", return_value=org_dir):
+            for path in escapes:
+                assert read_org_file(path).startswith("Error reading file"), path
+                assert "hidden" not in str(read_file_headings(path)), path
+                assert "error" in read_heading(path, "Secret"), path
+                assert "error" in add_heading(path, "Injected"), path
+                assert "error" in modify_heading(path, "Secret", new_title="Changed"), path
+
+            for path in [str(pathlib.Path(parent) / "new.org"), "../new.org", "linkdir/new.org"]:
+                assert "error" in add_org_file(path, "x"), path
+            assert "error" in add_org_file("../newdir/new.org", "x")
+
+        assert outside.read_text() == "* Secret\nhidden"
+        assert sorted(os.listdir(parent)) == ["org", "secret.org"]
+
+
+def test_write_tools_only_touch_org_files():
+    """Write tools must not create or append to non-.org files inside ORG_DIR."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        hook = pathlib.Path(temp_dir) / ".git" / "hooks" / "post-commit"
+        hook.parent.mkdir(parents=True)
+        hook.write_text("#!/bin/sh\n")
+
+        with mock.patch("org_mcp.server.get_org_dir", return_value=temp_dir):
+            assert "error" in add_heading(".git/hooks/post-commit", "x", content="rm -rf ~")
+            assert "error" in modify_heading(".git/hooks/post-commit", "x", new_title="y")
+            assert "error" in add_org_file(".git/hooks/pre-commit", "#!/bin/sh\n")
+            assert "error" in add_org_file("notes.txt", "x")
+            # Nested .org files are still fine
+            assert add_org_file("sub/dir/new.org", "* ok")["status"] == "success"
+            assert read_org_file("sub/dir/new.org") == "* ok"
+
+        assert hook.read_text() == "#!/bin/sh\n"
+        assert not (hook.parent / "pre-commit").exists()
